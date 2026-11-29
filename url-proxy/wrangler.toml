@@ -12,9 +12,18 @@ routes = [
 #      wrangler secret put GATEWAY_SECRET --env dev    # 测试 dev-api2.miaocut.app
 #    更换步骤和顺序见 url-proxy/README.md。
 
+# Creem 提示词审核（和收款无关，不启用 Customer Credits / 钱包 / 扣费）。
+# CREEM_API_KEY 只能是 Cloudflare Secret，不能写进这个文件，也不能写进仪表盘的普通变量：
+#   wrangler secret put CREEM_API_KEY              # 生产 api2：creem_ 开头的正式密钥
+#   wrangler secret put CREEM_API_KEY --env dev    # 测试 dev-api2：creem_test_ 开头的测试密钥
+# 没配密钥时网关不审核，免费工具保持原样。正式密钥只配生产主机，测试密钥只配测试主机。
+# 对不上就失败关闭，不会放行去生成。
+
 # Production Environment (default)
 [vars]
 CORS_ALLOW_ORIGIN = "*"
+# 非密钥。自动部署会覆盖仪表盘里的同名普通变量，所以生产主机写在这里，避免被人改成测试主机。
+CREEM_API_BASE = "https://api.creem.io"
 CN_HOSTS = "midcodex-miao-cut.hf.space,midcodex-miao-cut2.hf.space,midcodex-miao-cut3.hf.space"
 GLOBAL_HOSTS = "midcodex-miao-cut.hf.space,midcodex-miao-cut2.hf.space,midcodex-miao-cut3.hf.space"
 DEFAULT_MAX_CONCURRENCY = "2"
@@ -32,6 +41,8 @@ routes = [
 ]
 [env.dev.vars]
 CORS_ALLOW_ORIGIN = "*"
+# 测试 Worker 配测试密钥。正式密钥配到这个主机上会失败关闭。
+CREEM_API_BASE = "https://test-api.creem.io"
 # These point to the 3 dev spaces you will deploy
 CN_HOSTS = "wu408124546-miao-cut-dev1.hf.space"
 GLOBAL_HOSTS = "wu408124546-miao-cut-dev1.hf.space"
