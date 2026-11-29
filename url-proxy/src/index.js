@@ -1,3 +1,10 @@
+import {
+  attachModerationHeader,
+  generationPromptForRequest,
+  moderationFailure,
+  screenGeneration,
+} from "./moderation.js";
+
 const circuitByHost = new Map();
 const concurrencyByHost = new Map();
 const slotWaiters = [];
@@ -72,6 +79,21 @@ export default {
       bodyBuffer = await request.arrayBuffer();
     }
 
+    // 生成类 POST：先审核，再转发。审核失败不回源，模型不会跑。
+    // 没配 CREEM_API_KEY 时 screenGeneration 直接放行，免费工具保持原样。
+    // 对冲重试发生在这次审核之后，同一次请求只打一次 Moderation API。
+    const requestUrl = new URL(request.url);
+    const generationPrompt = generationPromptForRequest(request.method, requestUrl.pathname);
+    let moderationId = null;
+    if (generationPrompt) {
+      const screened = await screenFreeGeneration(env, requestUrl.pathname, generationPrompt);
+      if (!screened.ok) {
+        const failure = moderationFailure(screened);
+        return jsonResponse(failure.body, failure.status, corsHeaders, { "Cache-Control": "no-store" });
+      }
+      moderationId = screened.id;
+    }
+
     const upstreamHeaders = buildUpstreamHeaders(request, env);
     const result = await proxyWithFailover({
       request,
@@ -90,6 +112,7 @@ export default {
       headers.set("X-Upstream-Node", result.host);
       headers.set("X-Upstream-Latency-Ms", String(result.latencyMs));
       headers.set("X-Upstream-Attempts", String(result.attempts));
+      attachModerationHeader(headers, moderationId);
 
       return new Response(result.response.body, {
         status: result.response.status,
@@ -99,6 +122,11 @@ export default {
     }
 
     const finalStatus = finalUnavailableStatus(result.lastFailure);
+    const extraHeaders = finalStatus === 429 ? { "Retry-After": "3" } : {};
+    if (moderationId) {
+      extraHeaders["X-Moderation-Id"] = moderationId;
+      extraHeaders["Access-Control-Expose-Headers"] = "X-Moderation-Id";
+    }
     return jsonResponse(
       {
         error: finalStatus === 429 ? "UPSTREAM_BUSY" : "UPSTREAM_UNAVAILABLE",
@@ -108,10 +136,49 @@ export default {
       },
       finalStatus,
       corsHeaders,
-      finalStatus === 429 ? { "Retry-After": "3" } : {},
+      extraHeaders,
     );
   },
 };
+
+async function screenFreeGeneration(env, pathname, prompt) {
+  let screened;
+  try {
+    screened = await screenGeneration(env, {
+      prompt,
+      externalId: `free:${pathname}:${crypto.randomUUID()}`,
+    });
+  } catch (err) {
+    screened = { ok: false, required: true, error: "moderation_unavailable", reason: "unexpected" };
+    console.error(JSON.stringify({
+      event: "creem_moderation",
+      path: pathname,
+      error: "moderation_unavailable",
+      reason: String(err?.message || err).slice(0, 200),
+    }));
+    return screened;
+  }
+  if (screened.required) {
+    const entry = {
+      event: "creem_moderation",
+      path: pathname,
+      decision: screened.decision || null,
+      moderation_id: screened.id || null,
+      external_id: screened.externalId || null,
+      error: screened.ok ? null : screened.error,
+      reason: screened.reason || null,
+    };
+    if (screened.ok) console.log(JSON.stringify(entry));
+    else console.error(JSON.stringify(entry));
+  }
+  return screened;
+}
+
+export function resetGatewayStateForTests() {
+  circuitByHost.clear();
+  concurrencyByHost.clear();
+  slotWaiters.length = 0;
+}
 
 function getHostState(host, defaultMax) {
   if (!concurrencyByHost.has(host)) {
